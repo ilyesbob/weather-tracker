@@ -15,7 +15,9 @@ import (
 	_ "weathertracker/docs"
 	"weathertracker/internal/config"
 	"weathertracker/internal/handler"
+	"weathertracker/internal/repository"
 	"weathertracker/internal/repository/memory"
+	"weathertracker/internal/repository/postgres"
 	"weathertracker/internal/repository/weather"
 	"weathertracker/internal/service"
 )
@@ -51,10 +53,34 @@ func main() {
 
 	cfg := config.Load()
 
-	userStore := memory.NewUserStore()
-	catalog := memory.NewLocationStore()
-	savedStore := memory.NewSavedLocationStore()
-	profileStore := memory.NewWindsurfProfileStore()
+	var (
+		userStore    repository.UserRepository
+		catalog      repository.LocationRepository
+		savedStore   repository.SavedLocationRepository
+		profileStore repository.WindsurfProfileRepository
+	)
+
+	if cfg.DatabaseURL != "" {
+		dbCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		db, err := postgres.Open(dbCtx, cfg.DatabaseURL)
+		cancel()
+		if err != nil {
+			logger.Error("failed to connect to postgres", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		defer db.Close()
+		logger.Info("connected to postgresql")
+		userStore = postgres.NewUserStore(db)
+		catalog = postgres.NewLocationStore(db)
+		savedStore = postgres.NewSavedLocationStore(db)
+		profileStore = postgres.NewWindsurfProfileStore(db)
+	} else {
+		logger.Info("using in-memory repositories")
+		userStore = memory.NewUserStore()
+		catalog = memory.NewLocationStore()
+		savedStore = memory.NewSavedLocationStore()
+		profileStore = memory.NewWindsurfProfileStore()
+	}
 
 	openMeteo := weather.NewClient(cfg.WeatherBaseURL, cfg.GeocodingBaseURL, cfg.UpstreamTimeout)
 	cachedWeather := weather.NewCachedProvider(openMeteo, cfg.WeatherCacheTTL)

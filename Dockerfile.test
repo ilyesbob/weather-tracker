@@ -1,0 +1,25 @@
+FROM golang:1.26-alpine
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+CMD ["sh", "-c", "set -e; \
+echo '========================================'; \
+echo '  WEATHER TRACKER - ISOLATED TEST SUITE '; \
+echo '========================================'; \
+echo '[1/3] Running Unit Tests & Coverage...'; \
+go test -v -coverprofile=/tmp/coverage.out ./internal/service/...; \
+echo '[2/3] Running Integration E2E Tests...'; \
+go test -v ./internal/handler -run TestIntegration; \
+echo '[3/3] Running Config & Middleware Tests...'; \
+go test -v ./internal/config/... ./internal/middleware/...; \
+echo '----------------------------------------'; \
+echo 'COVERAGE SUMMARY:'; \
+go tool cover -func=/tmp/coverage.out | tail -n 1; \
+echo '========================================'; \
+echo '  ALL ISOLATED TESTS PASSED             '; \
+echo '========================================'"]

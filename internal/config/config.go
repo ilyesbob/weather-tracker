@@ -31,6 +31,7 @@ type Config struct {
 	// AllowedOrigins lists the browser origins permitted by CORS. It targets
 	// the Vite (5173) and CRA (3000) React dev servers by default.
 	AllowedOrigins []string
+	DatabaseURL    string
 }
 
 // Load builds a Config from environment variables, falling back to defaults.
@@ -45,6 +46,7 @@ func Load() Config {
 		StaleThreshold:   envDuration("STALE_THRESHOLD", 5*time.Minute),
 		UpstreamTimeout:  envDuration("UPSTREAM_TIMEOUT", 5*time.Second),
 		AllowedOrigins:   envList("ALLOWED_ORIGINS", defaultOrigins),
+		DatabaseURL:      env("DATABASE_URL", ""),
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -141,7 +142,7 @@ func TestLoad_ConcurrentRequests(t *testing.T) {
 	}
 
 	const workers = 100
-	const requestsPerWorker = 50
+	const requestsPerWorker = 100
 	totalRequests := workers * requestsPerWorker
 
 	var failed atomic.Int64
@@ -175,6 +176,96 @@ func TestLoad_ConcurrentRequests(t *testing.T) {
 
 	rps := float64(totalRequests) / elapsed.Seconds()
 	t.Logf("Concurrent load test: %d requests (%d workers) completed in %v (%.2f req/s)", totalRequests, workers, elapsed, rps)
+}
+
+func TestLoad_BreakingPoint(t *testing.T) {
+	router, token, locIDs := newLoadRouter(t)
+
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	payload, err := json.Marshal(map[string]any{
+		"locationIds": locIDs,
+		"criteria": map[string]any{
+			"temperature":   map[string]any{"enabled": true, "weight": 1.0, "min": 18.0, "max": 26.0, "ideal": 22.0},
+			"precipitation": map[string]any{"enabled": true, "weight": 1.0, "maxProbability": 20.0},
+			"wind":          map[string]any{"enabled": true, "weight": 0.5, "min": 1.0, "max": 6.0},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	client := &http.Client{
+		Timeout: 500 * time.Millisecond,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+	}
+
+	stages := []int{100, 300, 600, 1200, 2500, 5000}
+	breakingPointFound := false
+
+	for _, concurrency := range stages {
+		var okCount atomic.Int64
+		var failCount atomic.Int64
+		var errOnce sync.Once
+		var firstErr string
+		var wg sync.WaitGroup
+
+		start := time.Now()
+		for w := 0; w < concurrency; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				req, reqErr := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/weather/rank", bytes.NewReader(payload))
+				if reqErr != nil {
+					failCount.Add(1)
+					errOnce.Do(func() { firstErr = reqErr.Error() })
+					return
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+token)
+
+				resp, doErr := client.Do(req)
+				if doErr != nil {
+					failCount.Add(1)
+					errOnce.Do(func() { firstErr = doErr.Error() })
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+
+				if resp.StatusCode == http.StatusOK {
+					okCount.Add(1)
+				} else {
+					failCount.Add(1)
+					errOnce.Do(func() { firstErr = fmt.Sprintf("HTTP %d", resp.StatusCode) })
+				}
+			}()
+		}
+		wg.Wait()
+		elapsed := time.Since(start)
+
+		okN := okCount.Load()
+		failN := failCount.Load()
+		errRate := float64(failN) / float64(concurrency) * 100.0
+		rps := float64(concurrency) / elapsed.Seconds()
+
+		t.Logf("Stage concurrency=%d | ok=%d | failed=%d | errRate=%.2f%% | elapsed=%v | rps=%.2f",
+			concurrency, okN, failN, errRate, elapsed, rps)
+
+		if failN > 0 {
+			t.Logf("Breaking point reached at %d simultaneous TCP requests (errRate=%.2f%%, sample error: %s)",
+				concurrency, errRate, firstErr)
+			breakingPointFound = true
+			break
+		}
+	}
+
+	if !breakingPointFound {
+		t.Logf("No breaking point reached up to %d simultaneous TCP requests (0%% errors)", stages[len(stages)-1])
+	}
 }
 
 func BenchmarkLoad_WeatherRank(b *testing.B) {
